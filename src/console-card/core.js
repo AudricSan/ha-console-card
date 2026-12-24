@@ -6,8 +6,8 @@
  */
 
 // The colour of each platform: on the badge, the pill, the TV's light and the console's LED while it plays.
-export const CC_ACCENTS = { playstation: "#2f6fe0", xbox: "#2ea043", switch: "#e5383b" };
-export const CC_ICONS = { playstation: "mdi:sony-playstation", xbox: "mdi:microsoft-xbox", switch: "mdi:nintendo-switch" };
+export const CC_ACCENTS = { playstation: "#2f6fe0", xbox: "#2ea043", switch: "#e5383b", retro: "#7c5cc4" };
+export const CC_ICONS = { playstation: "mdi:sony-playstation", xbox: "mdi:microsoft-xbox", switch: "mdi:nintendo-switch", retro: "mdi:controller-classic" };
 // One loop of the illustration's animations (s): the TV's light breathes once, a gleam crosses its screen once. The
 // GIFs record one loop.
 export const CC_LOOP = 3;

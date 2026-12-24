@@ -3,6 +3,7 @@
 // a TV stand, the TV, the console beside it (each model drawn: PS5, PS4, Xbox Series X, Series S, One, Switch in its
 // dock). While it plays, the TV shows the game's cover (or a picture in the platform's colour), its light breathes on
 // the wall and a gleam crosses its screen; online, the home screen's tiles; in standby, a dark screen. By night, darker.
+// A retro console has its own corner (retro-room.js).
 // The status pill's place, decided by measurement after each render and each new width (the same rule on every
 // card): on the title row, right after the title, only when the whole title and the pill's whole label fit there;
 // otherwise on its own line under the subtitle (clamped to one line), the title whole on its row (cut only when it
@@ -153,6 +154,8 @@ export const CC_SVG = {
   play: '<path d="M7 5v14l11-7z"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
   bonus: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M10 2h4"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
   hourglass: '<path d="M6 3h12M6 21h12"/><path d="M7 3c0 4 5 6 5 9s-5 5-5 9M17 3c0 4-5 6-5 9s5 5 5 9"/>',
 };
 // Today's limit in the screen time panel: stepped by 15 minutes, within the number's bounds (-1, no limit, apart).

@@ -1,6 +1,7 @@
 // ── Game consoles ────────────────────────────────────────────────────────────
 // A console is the media player of the PlayStation Network or Xbox integration, the power switch or activity sensor of
-// a PS5-MQTT console, or a Nintendo Switch of the Nintendo Switch Parental Controls integration. The other entities
+// a PS5-MQTT console, a Nintendo Switch of the Nintendo Switch Parental Controls integration, or a retro console (one
+// device and one media player each) of the retro_consoles integration. The other entities
 // that complete it (the account's trophies or Gamerscore, the storage, the screen time…) are found by their
 // translation key, on the console's device, its account's device or the integration's other devices; when the
 // registry has no translation key, by their entity ID and name. `entities` overrides any role.
@@ -9,7 +10,7 @@ import { rcPerRegistry } from "./core.js";
 import { rcUnavailable } from "./helpers.js";
 
 // The integrations, by registry platform.
-export const CC_PLATFORMS = { playstation_network: "playstation", xbox: "xbox", nintendo_parental_controls: "switch" };
+export const CC_PLATFORMS = { playstation_network: "playstation", xbox: "xbox", nintendo_parental_controls: "switch", retro_consoles: "retro" };
 // PS5-MQTT (an add-on publishing over MQTT): a console by its name, model or manufacturer.
 export const CC_PS_NAME = /ps5|ps4|playstation|sony/i;
 
@@ -39,7 +40,7 @@ export const ccPlatformEntities = rcPerRegistry((hass) => {
 });
 export const ccDeviceOf = (hass, id) => hass.entities?.[id]?.device_id;
 
-// The platform of an entity: playstation, xbox or switch, from its integration (PS5-MQTT: mqtt, named like a console).
+// The platform of an entity: playstation, xbox, switch or retro, from its integration (PS5-MQTT: mqtt, named like a console).
 export const ccPlatformOf = (hass, id) => {
   const e = hass.entities?.[id];
   if (!e) return undefined;
@@ -57,10 +58,10 @@ export const ccMqttRole = (hass, id) => {
   return undefined;
 };
 
-// The consoles of the home, one entity each, playing first: the PlayStation and Xbox media players, the PS5-MQTT
+// The consoles of the home, one entity each, playing first: the PlayStation, Xbox and retro media players, the PS5-MQTT
 // consoles that no media player stands for, then the Nintendo Switches (one per device).
 export const ccConsoles = (hass) => {
-  const players = Object.keys(hass.entities || {}).filter((id) => id.startsWith("media_player.") && ["playstation", "xbox"].includes(ccPlatformOf(hass, id)));
+  const players = Object.keys(hass.entities || {}).filter((id) => id.startsWith("media_player.") && ["playstation", "xbox", "retro"].includes(ccPlatformOf(hass, id)));
   const mqtt = (ccPlatformEntities(hass).mqtt || []).filter((id) => ccMqttRole(hass, id) === "power");
   const switches = [];
   const seen = new Set();
@@ -113,6 +114,11 @@ export const CC_ROLES = {
     bedtime_alarm: ["bedtime_alarm", /bedtime_?alarm/],
     bedtime_end: ["bedtime_end_time", /bedtime_?end/],
   },
+  retro: {
+    games_count: ["games_count", /games_?count/],
+    finished_games: ["finished_games", /finished/],
+    current_game: ["current_game", /current_?game/],
+  },
 };
 // Domains a role's entity may have.
 export const CC_DOMAINS = {
@@ -125,6 +131,7 @@ export const CC_DOMAINS = {
   timer_mode: ["select"],
   bedtime_alarm: ["time"],
   bedtime_end: ["time"],
+  current_game: ["select"],
 };
 
 // The first of `ids` playing `role`: its translation key, else its ID and name (the player's own per-player sensors of
@@ -172,6 +179,14 @@ export const ccFind = (hass, id, overrides = {}) => {
     for (const [role, spec] of Object.entries(CC_ROLES.switch)) out[role] = ccPick(hass, mine, role, spec);
     return { ...out, ...overrides };
   }
+  if (platform === "retro") {
+    // A console is one device: its media player, its power switch (the one keyed `power`, else the first), its counters.
+    out.media ||= mine.find((e) => e.startsWith("media_player.") && hass.states[e]);
+    const switches = mine.filter((e) => e.startsWith("switch.") && hass.states[e]);
+    out.power = switches.find((e) => hass.entities?.[e]?.translation_key === "power") || switches[0];
+    for (const [role, spec] of Object.entries(CC_ROLES.retro)) out[role] = ccPick(hass, mine, role, spec);
+    return { ...out, ...overrides };
+  }
   if (platform === "xbox") out.power = mine.find((e) => e.startsWith("remote."));
   // PS5-MQTT: its power switch and activity sensor, on its own device; with a PSN media player, the MQTT console whose
   // name matches the media player's model (PS5 or PS4), else the first one.
@@ -211,7 +226,7 @@ export const ccFindKey = (hass, id) => {
   const integration = Object.keys(CC_PLATFORMS).find((p) => CC_PLATFORMS[p] === platform);
   const index = ccPlatformEntities(hass);
   const own = ccDeviceEntities(hass)[ccDeviceOf(hass, id)] || [];
-  const ids = [...own, ...(index[integration] || []), ...(platform === "switch" ? [] : index.mqtt || [])];
+  const ids = [...own, ...(index[integration] || []), ...(platform === "switch" || platform === "retro" ? [] : index.mqtt || [])];
   let key = platform;
   for (const e of ids) key += hass.states[e] ? "1" : "0";
   if (platform === "xbox") {
@@ -221,9 +236,35 @@ export const ccFindKey = (hass, id) => {
   return key;
 };
 
-// The model drawn: ps5, ps4, xsx, xss, xone or switch, from the device's model and name.
-export const ccModel = (platform, text) => {
+// The kinds of retro console, the device's model_id; else the first one whose pattern the model or name matches (the
+// longer names first: snes before nes, gba before gameboy, ps2 before ps1).
+export const CC_RETRO_KINDS = ["nes", "snes", "n64", "gamecube", "gameboy", "gba", "ds", "megadrive", "mastersystem", "saturn", "dreamcast", "gamegear", "ps1", "ps2", "psp", "pcengine", "neogeo", "atari2600", "other"];
+export const CC_RETRO_NAMES = [
+  ["gba", /game_?boy_?advance|(^|_)gba(_|$)/],
+  ["gameboy", /game_?boy/],
+  ["snes", /super_?nintendo|super_?famicom|(^|_)snes(_|$)/],
+  ["nes", /(^|_)nes(_|$)|famicom|nintendo_entertainment/],
+  ["n64", /(^|_)(n64|nintendo_64)(_|$)/],
+  ["gamecube", /game_?cube/],
+  ["ds", /(^|_)(3ds|nds|ds)(_|$)|nintendo_ds/],
+  ["megadrive", /mega_?drive|genesis/],
+  ["mastersystem", /master_?system/],
+  ["saturn", /saturn/],
+  ["dreamcast", /dreamcast/],
+  ["gamegear", /game_?gear/],
+  ["psp", /(^|_)psp(_|$)|playstation_portable/],
+  ["ps2", /(^|_)ps2(_|$)|playstation_2/],
+  ["ps1", /(^|_)(ps1|psx|psone)(_|$)|(^|_)playstation(_1|_one)?(_|$)/],
+  ["pcengine", /pc_?engine|turbo_?grafx/],
+  ["neogeo", /neo_?geo/],
+  ["atari2600", /atari/],
+];
+
+// The model drawn: ps5, ps4, xsx, xss, xone or switch, from the device's model and name; for a retro console, its kind
+// (CC_RETRO_KINDS) from the device's model_id, else from its model and name, else "retro".
+export const ccModel = (platform, text, modelId) => {
   const t = ccNorm(text);
+  if (platform === "retro") return CC_RETRO_KINDS.includes(modelId) ? modelId : CC_RETRO_NAMES.find(([, re]) => re.test(t))?.[0] || "retro";
   if (platform === "xbox") return /series_?s/.test(t) ? "xss" : /one/.test(t) ? "xone" : "xsx";
   if (platform === "switch") return /switch_?2|_2$|bee/.test(t) ? "switch2" : "switch";
   return /ps4|playstation_4|ps3|playstation_3|vita/.test(t) ? "ps4" : "ps5";

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHass, st } from "./hass.mjs";
 import { fakeNode, load } from "./load.mjs";
+import { consoleCardSource } from "./source.mjs";
 
 const cc = load();
 const { cards } = cc;
@@ -418,4 +419,501 @@ test("discovery runs again only when what it reads of the states changes, not on
   card._hass = h2;
   card._collect();
   assert.equal(card._memo.find.value, memo);
+});
+
+// A retro console of the retro_consoles integration, added to the mock home: one device, its media player (off, on or
+// playing), power switch, current game select, and the games count (its `games` attribute is the collection) with the
+// finished count.
+const GAMES = [
+  { uid: "g1", title: "Super Mario World", tags: ["playing", "favorite"] },
+  { uid: "g2", title: "Chrono Trigger", tags: ["finished", "boxed", "rpg"] },
+  { uid: "g3", title: "F-Zero", tags: ["todo"] },
+  { uid: "g4", title: "Donkey Kong Country", tags: ["completed_100", "loose"] },
+  { uid: "g5", title: "Zelda: A Link to the Past", tags: ["finished", "favorite"] },
+  { uid: "g6", title: "Super Metroid", tags: [] },
+];
+const retroHass = (state = "off", { kind = "snes", model = "Super Nintendo", year = "1990", key = true, extra = [], games = GAMES } = {}) => {
+  const h = makeHass();
+  const dev = "retro_snes";
+  const add = (id, translation_key, s, attributes = {}) => {
+    h.entities[id] = { entity_id: id, device_id: dev, platform: "retro_consoles", ...(key && translation_key ? { translation_key } : {}) };
+    h.states[id] = st(id, s, attributes);
+  };
+  h.devices[dev] = { name: "Super Nintendo", manufacturer: "Nintendo", model, model_id: kind, hw_version: year };
+  add("media_player.super_nintendo", "console", state, {
+    friendly_name: "Super Nintendo",
+    media_content_type: "game",
+    source_list: ["Super Mario World", "Chrono Trigger"],
+    ...(state === "playing" ? { media_title: "Super Mario World", source: "Super Mario World" } : {}),
+  });
+  add("switch.super_nintendo_power", "power", state === "off" || state === "unavailable" ? state : "on");
+  add("select.super_nintendo_current_game", "current_game", state === "playing" ? "Super Mario World" : "none", { options: ["none", "Super Mario World", "Chrono Trigger"] });
+  add("sensor.super_nintendo_games_count", "games_count", String(games?.length ?? 0), games ? { games, tags: ["todo", "playing", "finished", "completed_100", "dropped", "favorite", "boxed", "loose", "rpg"] } : {});
+  add("sensor.super_nintendo_finished_games", "finished_games", "2");
+  for (const e of extra) add(...e);
+  return h;
+};
+const RETRO = { entity: "media_player.super_nintendo" };
+
+test("retro: found without a configuration, among the other consoles, playing first", () => {
+  assert.deepEqual(json(cc.ccConsoles(retroHass("off"))), ["media_player.playstation_5", "media_player.xbox_series_x", "media_player.super_nintendo", "sensor.kids_switch_used_screen_time"]);
+  const h = retroHass("playing");
+  h.states["media_player.xbox_series_x"] = st("media_player.xbox_series_x", "off");
+  h.states["media_player.playstation_5"] = st("media_player.playstation_5", "off");
+  assert.equal(json(cc.ccConsoles(h))[0], "media_player.super_nintendo");
+  assert.equal(cc.ccPlatformOf(h, "media_player.super_nintendo"), "retro");
+  // No console but the retro one: the stub config and the card find it.
+  const only = retroHass("on");
+  for (const id of Object.keys(only.entities)) if (!only.entities[id].platform.startsWith("retro")) delete only.entities[id];
+  assert.deepEqual(json(cards["console-card"].getStubConfig(only)), RETRO);
+  assert.equal(make("console-card", {}, only)._items.id, "media_player.super_nintendo");
+});
+
+test("retro discovery: the device's power switch, counters and current game (no to-do list any more)", () => {
+  const r = cc.ccFind(retroHass("on"), "media_player.super_nintendo");
+  assert.equal(r.platform, "retro");
+  assert.equal(r.media, "media_player.super_nintendo");
+  assert.equal(r.power, "switch.super_nintendo_power");
+  assert.equal(r.games_count, "sensor.super_nintendo_games_count");
+  assert.equal(r.finished_games, "sensor.super_nintendo_finished_games");
+  assert.equal(r.collection, undefined);
+  assert.equal(r.current_game, "select.super_nintendo_current_game");
+  // Any entity of the device finds the console; a first switch stands in for the power one.
+  const h = retroHass("on", { extra: [["switch.super_nintendo_other", "other", "off"]] });
+  h.entities["switch.super_nintendo_power"].translation_key = "other_power";
+  assert.equal(cc.ccFind(h, "sensor.super_nintendo_games_count").media, "media_player.super_nintendo");
+  assert.equal(cc.ccFind(h, "media_player.super_nintendo").power, "switch.super_nintendo_power");
+  // Without translation keys: by entity ID and name (the finished counter is not the games' one).
+  const bare = cc.ccFind(retroHass("on", { key: false }), "media_player.super_nintendo");
+  assert.equal(bare.games_count, "sensor.super_nintendo_games_count");
+  assert.equal(bare.finished_games, "sensor.super_nintendo_finished_games");
+  assert.equal(bare.collection, undefined);
+  assert.equal(bare.current_game, "select.super_nintendo_current_game");
+});
+
+test("retro model: the device's model_id, else its model or name, else retro", () => {
+  assert.equal(cc.ccModel("retro", "Super Nintendo", "snes"), "snes");
+  assert.equal(cc.ccModel("retro", "Anything", "megadrive"), "megadrive");
+  assert.equal(cc.ccModel("retro", "Super Nintendo"), "snes");
+  assert.equal(cc.ccModel("retro", "Nintendo Entertainment System"), "nes");
+  assert.equal(cc.ccModel("retro", "Game Boy Advance"), "gba");
+  assert.equal(cc.ccModel("retro", "Game Boy", "unknown"), "gameboy");
+  assert.equal(cc.ccModel("retro", "PlayStation 2"), "ps2");
+  assert.equal(cc.ccModel("retro", "Sega Mega Drive"), "megadrive");
+  assert.equal(cc.ccModel("retro", "Mystery box"), "retro");
+  assert.equal(make("console-card", RETRO, retroHass("on", { kind: "gba", model: "Game Boy Advance" }))._items.model, "gba");
+  assert.equal(make("console-card", RETRO, retroHass("on", { kind: "other", model: "Mystery" }))._items.model, "other");
+});
+
+test("retro off, on and playing: the state, the game, the tiles and the controls", () => {
+  const off = make("console-card", RETRO, retroHass("off"));
+  assert.equal(off._items.state, "standby");
+  assert.match(off.shadowRoot.innerHTML, /Not playing/);
+  assert.doesNotMatch(off.shadowRoot.innerHTML, /<animate/);
+  assert.match(off.shadowRoot.innerHTML, /act-power[^>]*>.*Turn on/s);
+  const on = make("console-card", RETRO, retroHass("on"));
+  assert.equal(on._items.state, "online");
+  assert.doesNotMatch(on.shadowRoot.innerHTML, /Home screen/);
+  assert.match(on.shadowRoot.innerHTML, /act-power[^>]*>.*Turn off/s);
+  const h = retroHass("playing");
+  const card = make("console-card", RETRO, h);
+  const m = card._items;
+  assert.equal(m.state, "playing");
+  assert.equal(m.title, "Super Mario World");
+  assert.equal(m.platform, "retro");
+  assert.equal([m.games, m.finished, m.year].join(), "6,2,1990");
+  const html = card.shadowRoot.innerHTML;
+  assert.match(html, /Super Mario World/);
+  assert.match(html, /ha-icon icon="mdi:controller-classic"/);
+  assert.match(html, /<animate attributeName="x"/, "the gleam crosses the screen while playing");
+  assert.match(html, /Games.*6/s);
+  assert.match(html, /Finished.*2/s);
+  assert.match(html, /Year.*1990/s);
+  assert.doesNotMatch(html, /undefined/);
+  click(card, ".act-power");
+  assert.deepEqual(json(h.calls.at(-1)), ["switch", "turn_off", { entity_id: "switch.super_nintendo_power" }]);
+  // No year without a hardware version.
+  assert.doesNotMatch(make("console-card", RETRO, retroHass("on", { year: "" })).shadowRoot.innerHTML, /Year/);
+});
+
+// The collection: a card on a retro console, its games, and the helpers the tests below share.
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const MEDIA = "media_player.super_nintendo";
+const colCard = (state = "playing", opts = {}, config = RETRO) => make("console-card", config, retroHass(state, opts));
+const rows = (card) => (card.shadowRoot.innerHTML.match(/class="cg-row"/g) || []).length;
+const manage = (card) => click(card, ".cg-manage");
+const chips = (card) => (card.shadowRoot.innerHTML.match(/class="chip cf"/g) || []).length;
+const lastCall = (card) => json(card._hass.calls.at(-1).slice(0, 3));
+const more = (n) => [...GAMES, ...Array.from({ length: n }, (_, i) => ({ uid: `x${i}`, title: `Extra ${i}`, tags: [] }))];
+// Controls pressed, then the pending calls awaited.
+const press = async (card, ...sels) => {
+  for (const sel of sels) click(card, sel);
+  await flush();
+};
+const typed = (card, sel, value) => {
+  card._nodes[sel].value = value;
+  card._nodes[sel].listeners.input?.();
+};
+const enter = (card, sel) => card._nodes[sel].listeners.keydown({ key: "Enter", preventDefault() {} });
+
+test("retro collection: the filters, the games with their tags, the game being played marked", () => {
+  const card = colCard();
+  const html = card.shadowRoot.innerHTML;
+  assert.match(html, /<section class="col" aria-label="Collection">/);
+  assert.equal(rows(card), 6);
+  // All, then the tags in use: the fixed ones in order, then the free ones.
+  // Each with its count; the first three show, More unfolds the others.
+  assert.equal(chips(card), 4);
+  assert.match(html, /class="chip cf" data-i="0"[^>]*aria-pressed="true">All <small>6<.*data-i="1"[^>]*>To play <small>1<.*>Playing <small>1<.*>Finished <small>2<.*class="chip cf-more"[^>]*aria-expanded="false">More</s);
+  click(card, ".cf-more");
+  assert.equal(chips(card), 9);
+  assert.match(card.shadowRoot.innerHTML, />100% completed <.*>Favorite <.*>Boxed <.*>Loose <.*data-i="8"[^>]*>rpg <.*aria-expanded="true">Show fewer</s);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /class="chip cf"[^>]*>Dropped/, "a fixed tag no game has is no filter");
+  // Two tags on a line, the others counted; the game being played does not repeat its tag.
+  assert.match(html, /Chrono Trigger<\/span><span class="cgp">.*?Finished<.*?Boxed<.*?title="rpg">\+1<\/span>/);
+  assert.doesNotMatch(html, /style="--t:#2f6fe0">Playing</);
+  // A fixed tag has its colour and its text, a free one is shown as it is, on a neutral pill.
+  assert.match(html, /<span class="gt" style="--t:#2ea043">Finished<\/span>/);
+  // The mark is on the game being played alone.
+  assert.equal((html.match(/class="cg cur"/g) || []).length, 1);
+  assert.match(html, /class="cg cur"><button[^>]*><svg class="cgi".*?<\/svg><span class="cgt"[^>]*>Super Mario World<\/span><span class="cgn" role="img" aria-label="Current game"/);
+  assert.doesNotMatch(html, /undefined|NaN/);
+  // Nothing opened: no action, no confirmation.
+  assert.doesNotMatch(html, /cg-ren|cg-del|cg-ft/);
+});
+
+test("retro collection: the playing game by the select when the media player has no source, titles escaped", () => {
+  const h = retroHass("on", { games: [{ uid: "a", title: "<b>Zelda</b>", tags: ["<i>x</i>"] }, ...GAMES] });
+  h.states["select.super_nintendo_current_game"] = st("select.super_nintendo_current_game", "Chrono Trigger", { options: [] });
+  const html = make("console-card", RETRO, h).shadowRoot.innerHTML;
+  assert.match(html, /class="cg cur"><button[^>]*><svg class="cgi".*?<\/svg><span class="cgt"[^>]*>Chrono Trigger</);
+  assert.match(html, /&lt;b&gt;Zelda&lt;\/b&gt;/);
+  assert.match(html, /<span class="gt free">&lt;i&gt;x&lt;\/i&gt;<\/span>/);
+  assert.doesNotMatch(html, /<b>Zelda|<i>x/);
+  // "none" is no game.
+  h.states["select.super_nintendo_current_game"] = st("select.super_nintendo_current_game", "none", { options: [] });
+  assert.doesNotMatch(make("console-card", RETRO, h).shadowRoot.innerHTML, /class="cg cur"/);
+});
+
+test("retro collection: an empty collection, no readable one, and the option that hides it", () => {
+  const empty = colCard("on", { games: [] });
+  assert.match(empty.shadowRoot.innerHTML, /class="coln">No games</);
+  assert.doesNotMatch(empty.shadowRoot.innerHTML, /class="cg-add-in"/);
+  manage(empty);
+  assert.match(empty.shadowRoot.innerHTML, /class="cg-add-in"/);
+  assert.equal(chips(empty), 0);
+  // No `games` attribute (an older integration, a sensor unavailable): no section.
+  assert.doesNotMatch(colCard("on", { games: null }).shadowRoot.innerHTML, /class="col"/);
+  const h = retroHass("on");
+  h.states["sensor.super_nintendo_games_count"] = st("sensor.super_nintendo_games_count", "unavailable");
+  assert.doesNotMatch(make("console-card", RETRO, h).shadowRoot.innerHTML, /class="col"/);
+  assert.doesNotMatch(colCard("playing", {}, { ...RETRO, show_collection: false }).shadowRoot.innerHTML, /class="col"/);
+  // The controls hidden, or the console out of reach: the collection is only read, whatever was open.
+  for (const [state, config] of [["playing", { ...RETRO, show_controls: false }], ["unavailable", RETRO]]) {
+    const read = colCard(state, {}, config);
+    read._col = { ...read._col, manage: true, open: "g1", ren: "g1" };
+    read._sig = null;
+    read._render();
+    const html = read.shadowRoot.innerHTML;
+    assert.match(html, /class="col"/);
+    assert.equal(rows(read), 6);
+    assert.doesNotMatch(html, /act-power|<input|<button class="cg-row|cg-manage"|cg-add"|cg-cur"|cg-ren|cg-del/, state);
+    // The filters still work.
+    click(read, '.cf[data-i="3"]');
+    assert.equal(rows(read), 2);
+  }
+});
+
+test("retro collection: the filter by tag, back to all, and a tag that disappears", () => {
+  const card = colCard();
+  const names = () => [...card.shadowRoot.innerHTML.matchAll(/class="cgt"[^>]*>([^<]*)</g)].map((x) => x[1]);
+  click(card, '.cf[data-i="3"]');
+  assert.deepEqual(names(), ["Chrono Trigger", "Zelda: A Link to the Past"]);
+  assert.match(card.shadowRoot.innerHTML, /data-i="3"[^>]*aria-pressed="true">Finished </);
+  assert.match(card.shadowRoot.innerHTML, /data-i="0"[^>]*aria-pressed="false">All </);
+  click(card, ".cf-more");
+  click(card, '.cf[data-i="8"]');
+  assert.deepEqual(names(), ["Chrono Trigger"]);
+  // Folded again, the filter chosen stays.
+  click(card, ".cf-more");
+  assert.match(card.shadowRoot.innerHTML, /data-i="8"[^>]*aria-pressed="true">rpg </);
+  click(card, ".cf-more");
+  click(card, '.cf[data-i="0"]');
+  assert.equal(names().length, 6);
+  // The filter's tag gone from every game: no filter.
+  click(card, '.cf[data-i="8"]');
+  card.hass = retroHass("playing", { games: GAMES.map((g) => ({ ...g, tags: g.tags.filter((t) => t !== "rpg") })) });
+  assert.equal(names().length, 6);
+  assert.match(card.shadowRoot.innerHTML, /data-i="0"[^>]*aria-pressed="true">All </);
+});
+
+test("retro collection: six games, then Show all (and fewer)", () => {
+  assert.doesNotMatch(colCard("playing", { games: more(0) }).shadowRoot.innerHTML, /class="chip cg-all"/);
+  const card = colCard("playing", { games: more(4) });
+  assert.equal(rows(card), 6);
+  assert.match(card.shadowRoot.innerHTML, /class="chip cg-all" data-k="cg-all">Show all \(10\)</);
+  click(card, ".cg-all");
+  assert.equal(rows(card), 10);
+  assert.match(card.shadowRoot.innerHTML, /cg-all" data-k="cg-all">Show fewer</);
+  click(card, ".cg-all");
+  assert.equal(rows(card), 6);
+  // The limit counts the games the filter keeps.
+  const tagged = colCard("playing", { games: more(4).map((g, i) => (i < 9 ? { ...g, tags: ["rpg"] } : g)) });
+  click(tagged, '.cf[data-i="1"]');
+  assert.equal(rows(tagged), 6);
+  assert.match(tagged.shadowRoot.innerHTML, /Show all \(9\)/);
+});
+
+test("retro collection: a game added, by the button and by Enter; an empty title sends nothing", async () => {
+  const card = colCard();
+  manage(card);
+  typed(card, ".cg-add-in", "   ");
+  await press(card, ".cg-add");
+  assert.equal(card._hass.calls.length, 0);
+  typed(card, ".cg-add-in", "  Super Metroid 2 ");
+  await press(card, ".cg-add");
+  assert.deepEqual(lastCall(card), ["retro_consoles", "add_game", { entity_id: MEDIA, title: "Super Metroid 2" }]);
+  typed(card, ".cg-add-in", "F-Zero X");
+  enter(card, ".cg-add-in");
+  await flush();
+  assert.deepEqual(lastCall(card), ["retro_consoles", "add_game", { entity_id: MEDIA, title: "F-Zero X" }]);
+  // What is typed survives a redraw (a playing console redraws every minute); once added, the field is empty.
+  typed(card, ".cg-add-in", "Draft");
+  card._sig = null;
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /class="cg-add-in"[^>]*value="Draft"/);
+  await press(card, ".cg-add");
+  assert.equal(card._nodes[".cg-add-in"].value, "");
+  card._sig = null;
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /class="cg-add-in"[^>]*value=""/);
+});
+
+test("retro collection: a game's tags, fixed ones toggled, a free one added and removed", async () => {
+  const card = colCard();
+  manage(card);
+  click(card, '.cg-row[data-i="1"]');
+  const html = card.shadowRoot.innerHTML;
+  assert.match(html, /class="cg open"><button[^>]*aria-expanded="true"/);
+  assert.equal((html.match(/class="chip cg-ft"/g) || []).length, 8);
+  assert.match(html, /cg-ft" data-i="2" data-k="cg-ft2" aria-pressed="true">Finished</);
+  assert.match(html, /cg-ft" data-i="0" data-k="cg-ft0" aria-pressed="false">To play</);
+  await press(card, '.cg-ft[data-i="0"]');
+  assert.deepEqual(lastCall(card), ["retro_consoles", "add_tag", { entity_id: MEDIA, game: "g2", tag: "todo" }]);
+  await press(card, '.cg-ft[data-i="2"]');
+  assert.deepEqual(lastCall(card), ["retro_consoles", "remove_tag", { entity_id: MEDIA, game: "g2", tag: "finished" }]);
+  await press(card, '.cg-rt[data-i="0"]');
+  assert.deepEqual(lastCall(card), ["retro_consoles", "remove_tag", { entity_id: MEDIA, game: "g2", tag: "rpg" }]);
+  const n = card._hass.calls.length;
+  typed(card, ".cg-tag-in", "  ");
+  await press(card, ".cg-tag-add");
+  assert.equal(card._hass.calls.length, n);
+  typed(card, ".cg-tag-in", " 16-bit ");
+  await press(card, ".cg-tag-add");
+  assert.deepEqual(lastCall(card), ["retro_consoles", "add_tag", { entity_id: MEDIA, game: "g2", tag: "16-bit" }]);
+  typed(card, ".cg-tag-in", "jrpg");
+  enter(card, ".cg-tag-in");
+  await flush();
+  assert.deepEqual(lastCall(card), ["retro_consoles", "add_tag", { entity_id: MEDIA, game: "g2", tag: "jrpg" }]);
+  // The same row again closes it.
+  click(card, '.cg-row[data-i="1"]');
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-ft/);
+});
+
+test("retro collection: a game made the current one (select_source), and stopped (media_stop)", async () => {
+  const card = colCard();
+  click(card, '.cg-row[data-i="1"]');
+  // Without *Manage*, a tap offers to play the game, nothing that changes the collection.
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-ft|cg-ren|cg-del|<input/);
+  assert.match(card.shadowRoot.innerHTML, /cg-cur" data-k="cg-cur">.*<span>Set as current game</s);
+  await press(card, ".cg-cur");
+  assert.deepEqual(lastCall(card), ["media_player", "select_source", { entity_id: MEDIA, source: "Chrono Trigger" }]);
+  // The game being played offers to stop.
+  click(card, '.cg-row[data-i="1"]');
+  click(card, '.cg-row[data-i="0"]');
+  assert.match(card.shadowRoot.innerHTML, /cg-cur" data-k="cg-cur">.*<span>Stop</s);
+  await press(card, ".cg-cur");
+  assert.deepEqual(lastCall(card), ["media_player", "media_stop", { entity_id: MEDIA }]);
+});
+
+test("retro collection: a game renamed, in line", async () => {
+  const card = colCard();
+  manage(card);
+  click(card, '.cg-row[data-i="1"]');
+  click(card, ".cg-ren");
+  assert.match(card.shadowRoot.innerHTML, /class="cg-ren-in"[^>]*value="Chrono Trigger"/);
+  const n = card._hass.calls.length;
+  // Unchanged: nothing sent, the field closes.
+  await press(card, ".cg-ren-ok");
+  assert.equal(card._hass.calls.length, n);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-ren-in/);
+  click(card, ".cg-ren");
+  typed(card, ".cg-ren-in", " Chrono Cross ");
+  await press(card, ".cg-ren-ok");
+  assert.deepEqual(lastCall(card), ["retro_consoles", "rename_game", { entity_id: MEDIA, game: "g2", title: "Chrono Cross" }]);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-ren-in/);
+  // Cancel, and Escape.
+  click(card, ".cg-ren");
+  click(card, ".cg-ren-no");
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-ren-in/);
+  click(card, ".cg-ren");
+  card._nodes[".cg-ren-in"].listeners.keydown({ key: "Escape" });
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-ren-in/);
+  assert.equal(card._hass.calls.length, n + 1);
+});
+
+test("retro collection: a game deleted only after the in-line confirmation, no browser dialog", async () => {
+  const card = colCard();
+  manage(card);
+  click(card, '.cg-row[data-i="2"]');
+  const n = card._hass.calls.length;
+  click(card, ".cg-del");
+  assert.match(card.shadowRoot.innerHTML, /class="cgq">Delete F-Zero\?<\/span>.*cg-yes.*Confirm.*cg-no.*Cancel/s);
+  assert.equal(card._hass.calls.length, n, "nothing is sent before the confirmation");
+  click(card, ".cg-no");
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-yes/);
+  assert.equal(card._hass.calls.length, n);
+  click(card, ".cg-del");
+  await press(card, ".cg-yes");
+  assert.deepEqual(lastCall(card), ["retro_consoles", "remove_game", { entity_id: MEDIA, game: "g3" }]);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /cg-yes/);
+  assert.doesNotMatch(consoleCardSource, /\b(confirm|alert|prompt)\(/);
+});
+
+test("retro collection: a refused call shows a short error in the card, the next one clears it", async () => {
+  const card = colCard();
+  manage(card);
+  const h = card._hass;
+  const answer = (fn) => {
+    h.callService = (...a) => {
+      h.calls.push(a);
+      return fn();
+    };
+  };
+  answer(() => Promise.reject(new Error("Game not found")));
+  typed(card, ".cg-add-in", "Zelda");
+  await press(card, ".cg-add");
+  assert.match(card.shadowRoot.innerHTML, /<div class="cge" role="alert">Game not found<\/div>/);
+  assert.match(card.shadowRoot.innerHTML, /class="cg-add-in"[^>]*value="Zelda"/, "what was typed stays");
+  answer(() => Promise.reject(new Error("x".repeat(300))));
+  await press(card, ".cg-add");
+  assert.ok(card._col.err.length <= 90);
+  answer(() => Promise.reject({}));
+  await press(card, ".cg-add");
+  assert.match(card.shadowRoot.innerHTML, /role="alert">Action failed</);
+  answer(() => {
+    throw new Error("Synchronous failure");
+  });
+  await press(card, ".cg-add");
+  assert.match(card.shadowRoot.innerHTML, /role="alert">Synchronous failure</);
+  answer(() => undefined);
+  await press(card, ".cg-add");
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /role="alert"/);
+});
+
+test("retro collection: the texts follow the language, both editors offer the option", () => {
+  const html = colCard("playing", {}, { ...RETRO, language: "fr" }).shadowRoot.innerHTML;
+  assert.match(html, /aria-label="Collection"/);
+  assert.match(html, />Tous <.*>À jouer <.*>En cours <.*>Terminé <.*>Plus<.*>Complété à 100 %</s);
+  assert.match(html, /<span>Gérer<\/span>/);
+  assert.match(html, /aria-label="Jeu en cours"/);
+  for (const tag of ["console-card-editor", "console-mini-card-editor"]) {
+    const ed = new (cc.customElements.get(tag))();
+    ed.appendChild = () => {};
+    ed.setConfig({ type: "custom:console-card", ...RETRO });
+    ed.hass = retroHass("on");
+    assert.ok(ed._form.schema.some((f) => f.name === "show_collection"), tag);
+    assert.equal(ed._form.computeLabel({ name: "show_collection" }), "Collection");
+  }
+});
+
+test("retro: today's play time from the history, as for PlayStation and Xbox", async () => {
+  const asked = [];
+  const h = retroHass("on");
+  h.callWS = async (msg) => {
+    asked.push(msg);
+    return { "media_player.super_nintendo": [{ s: "playing", lu: Date.now() / 1000 - 1800 }, { s: "on", lu: Date.now() / 1000 - 600 }] };
+  };
+  const card = make("console-card", RETRO, h);
+  assert.deepEqual(json(asked[0].entity_ids), ["media_player.super_nintendo"]);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(Math.abs(card._items.playTime - 20) < 1);
+  assert.match(card.shadowRoot.innerHTML, /Played today.*20 min/s);
+});
+
+test("retro: the illustration draws a console by kind, a handheld for the portable kinds", () => {
+  const room = (kind) => make("console-card", RETRO, retroHass("on", { kind, model: kind })).shadowRoot.innerHTML;
+  for (const kind of ["nes", "snes", "n64", "gamecube", "megadrive", "saturn", "ps1", "ps2", "pcengine", "neogeo", "atari2600", "gameboy", "gba", "ds", "psp", "gamegear", "other", "retro"]) {
+    const html = room(kind);
+    assert.match(html, /<svg class="room"/, kind);
+    assert.doesNotMatch(html, /NaN|undefined/, kind);
+  }
+  // One drawing each; a handheld has cartridges beside it, not a controller.
+  const drawn = (kind) => room(kind).match(/<g transform="translate\(\d+ 66\) scale.*?<\/g>/s)[0];
+  assert.equal(new Set(["nes", "snes", "n64", "gamecube", "mastersystem", "megadrive", "saturn", "dreamcast", "ps1", "ps2", "pcengine", "neogeo", "atari2600", "gameboy", "gba", "ds", "psp", "gamegear", "other"].map(drawn)).size, 19);
+  assert.match(room("snes"), /translate\(181 65\)/);
+  assert.doesNotMatch(room("gba"), /translate\(181 65\)/);
+});
+
+test("PlayStation, Xbox and Switch are unchanged beside a retro console", () => {
+  const h = retroHass("playing");
+  assert.equal(cc.ccPlatformOf(h, "media_player.playstation_5"), "playstation");
+  assert.equal(cc.ccPlatformOf(h, "media_player.xbox_series_x"), "xbox");
+  assert.equal(cc.ccPlatformOf(h, "sensor.kids_switch_used_screen_time"), "switch");
+  assert.equal(cc.ccFind(h, "media_player.playstation_5").power, "switch.ps5_power");
+  assert.equal(cc.ccFind(h, "media_player.xbox_series_x").power, "remote.xbox_series_x");
+  assert.equal(cc.ccFind(h, "sensor.kids_switch_used_screen_time").time_remaining, "sensor.kids_switch_time_remaining");
+  assert.equal(cc.ccFindKey(h, "media_player.super_nintendo").startsWith("retro"), true);
+  assert.equal(make("console-card", PS, h)._items.model, "ps5");
+  assert.equal(make("console-card", XBOX, h)._items.model, "xsx");
+  assert.match(make("console-card", PS, h).shadowRoot.innerHTML, /Trophy level/);
+  assert.doesNotMatch(make("console-card", PS, h).shadowRoot.innerHTML, /Games/);
+  assert.match(make("console-card", NS, h).shadowRoot.innerHTML, /Screen time today/);
+  // No collection beside a PlayStation, an Xbox or a Switch, whatever the option.
+  for (const config of [PS, XBOX, NS]) {
+    const html = make("console-card", { ...config, show_collection: true }, h).shadowRoot.innerHTML;
+    assert.doesNotMatch(html, /class="col"|cg-add|Collection/, config.entity);
+  }
+  assert.equal(make("console-card", PS, h)._items.collection, null);
+});
+
+test("retro collection: a refusal is shown in the card alone, a tag is as long as the integration keeps it", async () => {
+  const card = colCard();
+  manage(card);
+  click(card, '.cg-row[data-i="1"]');
+  assert.match(card.shadowRoot.innerHTML, /class="cg-tag-in"[^>]*maxlength="32"/);
+  let args;
+  card._hass.callService = async (...a) => {
+    args = a;
+  };
+  await press(card, '.cg-ft[data-i="0"]');
+  // The fifth argument turns Home Assistant's own notification off.
+  assert.equal(args[4], false);
+});
+
+test("a redraw keeps the text field being typed in, with its caret", () => {
+  const card = colCard();
+  manage(card);
+  let range;
+  let focused = 0;
+  card.shadowRoot.activeElement = { localName: "input", dataset: { k: "cg-add-in" }, selectionStart: 2, selectionEnd: 4, selectionDirection: "forward" };
+  const query = card.shadowRoot.querySelector;
+  card.shadowRoot.querySelector = (sel) => (sel === '[data-k="cg-add-in"]' ? { focus: () => focused++, setSelectionRange: (...a) => (range = a) } : query.call(card.shadowRoot, sel));
+  card._byPointer = true;
+  card._sig = null;
+  card._render();
+  assert.equal(focused, 1);
+  assert.deepEqual(range, [2, 4, "forward"]);
+});
+
+test("retro: the editor texts name the retro consoles, in every language", () => {
+  for (const [lang, table] of Object.entries(json(cc.CC_I18N))) {
+    for (const key of ["ed_entity_helper", "no_console"]) assert.match(table[key], /Retro Consoles/, `${lang}.${key}`);
+  }
+  assert.equal(cc.CC_I18N.en.no_console, "No game console found. A retro console can be added with the Retro Consoles integration.");
+  assert.equal(cc.CC_I18N.fr.no_console, "Aucune console de jeu trouvée. Une console rétro peut être ajoutée avec l'intégration Retro Consoles.");
+  // The power switch and the play time are found, or counted, for a retro console too: the helpers say so.
+  assert.match(cc.CC_I18N.en.ed_power_helper, /retro console's switch is found on its own/);
+  assert.match(cc.CC_I18N.en.ed_play_time_helper, /counted from the history \(PlayStation, Xbox, retro console\)/);
+  assert.match(cc.CC_I18N.fr.ed_power_helper, /console rétro est trouvé tout seul/);
 });

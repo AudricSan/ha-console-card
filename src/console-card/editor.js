@@ -2,7 +2,7 @@
 import { ConsoleCard } from "./card.js";
 
 export const ccSchema = (booleans) => (lang, _hass, config) => [
-  { name: "entity", selector: { entity: { filter: [{ integration: "playstation_network", domain: "media_player" }, { integration: "xbox", domain: "media_player" }, { integration: "nintendo_parental_controls" }, { integration: "mqtt", domain: ["switch", "sensor"] }] } } },
+  { name: "entity", selector: { entity: { filter: [{ integration: "playstation_network", domain: "media_player" }, { integration: "xbox", domain: "media_player" }, { integration: "retro_consoles", domain: "media_player" }, { integration: "nintendo_parental_controls" }, { integration: "mqtt", domain: ["switch", "sensor"] }] } } },
   { name: "title", selector: { text: {} } },
   { name: "navigation_path", selector: { navigation: {} } },
   { name: "power", selector: { entity: { domain: ["switch", "remote", "input_boolean"] } } },
@@ -22,7 +22,7 @@ export const CC_HELPERS = ["entity", "title", "power", "play_time", "bonus_minut
 export const ConsoleCardEditor = rcEditor({
   card: ConsoleCard,
   helpers: CC_HELPERS,
-  schema: ccSchema(["show_title", "illustration", "animations", "show_trophies", "show_play_time", "show_controls"]),
+  schema: ccSchema(["show_title", "illustration", "animations", "show_trophies", "show_play_time", "show_controls", "show_collection"]),
 });
 
 rcRegister(

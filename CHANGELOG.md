@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Features
+- **Retro consoles**: the consoles of the [Retro Consoles](https://github.com/AudricSan/ha-retro-consoles) integration (NES, SNES, Mega Drive, Game Boy and the like) are found without any configuration: the state, the game being played, the play time of the day, the games, the finished ones, the year and the power switch. The header draws them in a corner of their own, with a tube TV and a shelf of cartridges, each kind of console and handheld having its drawing. Contributed by @AudricSan.
+- **Collection**: the games of a retro console are listed in the card with their tags, filters by tag and a mark on the one being played; a tap on a game plays or stops it. *Manage* opens the changes: add, rename or delete a game, set its tags. `show_collection: false` hides it, `show_controls: false` leaves it read-only.
+
 ## 1.2.4 - 2026-12-12
 
 ### Fixes
