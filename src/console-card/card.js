@@ -1,11 +1,13 @@
 // ── Card ─────────────────────────────────────────────────────────────────────
-import { CC_ACTIVE, CC_ICONS } from "./core.js";
+import { CC_ACTIVE, CC_ICONS, CC_LAYOUTS, CC_THEME_LEGACY, CC_THEMES } from "./core.js";
+import { CC_COLLECTION_STYLES, ccColBind, ccCollection, ccGames } from "./collection.js";
 import { CC_LIMIT_STEP, CC_PLAYED_TTL, CC_SVG, ccIcon, ccLimitStep, ccPlacePill, ccRange, ccRoom } from "./banner.js";
+import { CC_THEME_STYLES, ccPixelFonts, ccPixelRoom } from "./themes.js";
 
 export class ConsoleCard extends RcCard {
   static tag = "console-card";
   static i18n = CC_I18N;
-  static defaults = { illustration: true, illustration_theme: "auto", animations: true, show_trophies: true, show_controls: true, show_play_time: true, bonus_minutes: 15 };
+  static defaults = { illustration: true, illustration_theme: "auto", animations: true, show_trophies: true, show_controls: true, show_play_time: true, show_collection: true, theme: "default", collection_layout: "list", bonus_minutes: 15 };
 
   // The console most likely to be looked at: the one playing, else the first one of the home.
   static getStubConfig(hass) {
@@ -134,7 +136,7 @@ export class ConsoleCard extends RcCard {
       raw: anchor ? h.formatEntityState?.(anchor) || anchor.state : "",
       name: c.title || dev?.name_by_user || dev?.name || anchor?.attributes.friendly_name || this._t("title"),
       sub: [dev?.model && dev.model !== dev.name ? dev.model : null, h.areas?.[dev?.area_id]?.name].filter(Boolean).join(" · "),
-      model: ccModel(platform, `${dev?.model || ""} ${dev?.name || ""} ${id || ""}`),
+      model: ccModel(platform, `${dev?.model || ""} ${dev?.name || ""} ${id || ""}`, dev?.model_id),
       title,
       cover,
       since,
@@ -166,6 +168,13 @@ export class ConsoleCard extends RcCard {
       suspended: st("suspend")?.state === "on",
       mode: fmt(st("timer_mode")),
       bedtime: ok(st("bedtime_alarm")) ? [st("bedtime_alarm").state, ok(st("bedtime_end")) ? st("bedtime_end").state : null] : null,
+      // Retro consoles: the counters, the year (the device's hardware version), the collection (the games count's
+      // `games`: uid, title, tags) and the game being played (the media player's source, else the select's option)
+      games: num(st("games_count")),
+      finished: num(st("finished_games")),
+      year: platform === "retro" && dev?.hw_version ? String(dev.hw_version) : null,
+      collection: platform === "retro" && ok(st("games_count")) && Array.isArray(st("games_count").attributes.games) ? ccGames(st("games_count").attributes.games) : null,
+      current: platform === "retro" ? pa.source || (ok(st("current_game")) && st("current_game").state !== "none" ? st("current_game").state : null) || null : null,
       // Controls
       powerId,
       powerOn: power?.state === "on",
@@ -216,6 +225,29 @@ export class ConsoleCard extends RcCard {
       .catch(() => {});
   }
 
+  // The card's theme (the option `theme`): default, rpg, window, pop or parchment; the former names (pixel, menu, shelf) are
+  // read as their equivalent. Another theme than the default is a class on the root, which most of its look hangs on.
+  _theme() {
+    const t = this._config.theme;
+    return CC_THEMES.includes(t) ? t : CC_THEME_LEGACY[t] || "default";
+  }
+
+  // The collection's layout (the option `collection_layout`): list, shelf or menu, whatever the theme; the former shelf
+  // theme brings its shelf along, unless the option asks for the menu.
+  _layout() {
+    const l = this._config.collection_layout;
+    return this._config.theme === "shelf" && (!l || l === "list") ? "shelf" : CC_LAYOUTS.includes(l) ? l : "list";
+  }
+
+  // The root's class for the theme. The retro themes' pixel fonts are put in the page on the first card that wears one;
+  // rpg is black on white, or white on black under Home Assistant's dark theme.
+  _themeClass() {
+    const theme = this._theme();
+    if (theme === "default") return "";
+    ccPixelFonts();
+    return ` theme-${theme}${theme === "rpg" && this._dark() ? " dk" : ""}`;
+  }
+
   _dark() {
     return !!this._hass.themes?.darkMode;
   }
@@ -251,21 +283,28 @@ export class ConsoleCard extends RcCard {
 
   // The illustrated header: the badge (the platform's icon, in the state's colour), the title and `sub` on the wall at
   // the left, the TV and the console at the right, a 10 px floor strip edge to edge.
-  _banner(m, sub, night, pill = "") {
+  // The themes draw the room in pixels, in their palette (the mini card, no scene: a palette and a font alone); each block
+  // has its title bar (the label of the block, a decorative ×), which a theme shows as it likes.
+  _banner(m, sub, night, pill = "", mini = false) {
     const c = this._config;
     const nav = c.navigation_path;
+    const theme = this._theme();
+    const themed = theme !== "default";
     // The mini card's expand / collapse button sits at the banner's top right corner: the console steps aside.
     const dx = this._addZoom && c.zoom ? 22 : 0;
-    const room = m.none ? ccRoom({ night, state: "standby", model: "ps5", platform: "playstation", uid: this._id(), dx }) : ccRoom({ night, state: m.state, model: m.model, platform: m.platform, cover: m.cover, uid: this._id(), animate: this._animate(), dx });
+    const scene = !(mini && themed);
+    const own = { state: m.none ? "standby" : m.state, model: m.none ? "ps5" : m.model, platform: m.none ? "playstation" : m.platform, uid: this._id(), dx };
+    const live = m.none ? {} : { cover: m.cover, animate: this._animate() };
+    const room = themed ? ccPixelRoom({ ...own, ...live, theme }) : ccRoom({ night, ...own, ...live });
     const chip = pill ? `<span class="bpill" title="${rcEsc(m.raw || pill)}" aria-label="${rcEsc(pill)}"><span class="bdot"></span><span class="bpt">${rcEsc(pill)}</span></span>` : "";
     return `
-      <div class="banner${night ? " night" : ""}">
+      <div class="banner${night && !themed ? " night" : ""}${scene ? "" : " noscene"}">${themed ? `<div class="wbar" aria-hidden="true"><span class="wl">${rcEsc(m.sub || this._t("title"))}</span><span class="wx">×</span></div>` : ""}
         <div class="head${nav ? " nav" : ""}"${nav ? ' role="link" tabindex="0"' : ""}${m.sub ? ` title="${rcEsc(m.sub)}"` : ""}>
           <div class="badge"><ha-icon icon="${CC_ICONS[m.platform] || "mdi:gamepad-variant"}"></ha-icon></div>
           <div class="tt"><div class="trow"><div class="title">${rcEsc(m.name)}</div>${chip}</div>${sub}</div>
         </div>
-        <svg class="room" viewBox="0 0 200 80" preserveAspectRatio="xMaxYMax slice" role="img" aria-label="${rcEsc([m.name, pill, m.title].filter(Boolean).join(" · "))}">${room}</svg>
-        <div class="ground"></div>
+        ${scene ? `<svg class="room" viewBox="${themed ? "0 0 80 32" : "0 0 200 80"}" preserveAspectRatio="xMaxYMax slice" role="img" aria-label="${rcEsc([m.name, pill, m.title].filter(Boolean).join(" · "))}">${room}</svg>
+        <div class="ground"></div>` : ""}
       </div>`;
   }
 
@@ -306,6 +345,16 @@ export class ConsoleCard extends RcCard {
     if (this._fitFrame) cancelAnimationFrame(this._fitFrame);
   }
 
+  // A block's title bar in the retro themes: its label and a decorative × (not a button); the default look has none, the
+  // label stays in the block (_nl).
+  _bar(label) {
+    return this._theme() === "default" ? "" : `<span class="wbar"><span class="nl">${rcEsc(label)}</span><span class="wx" aria-hidden="true">×</span></span>`;
+  }
+
+  _nl(label) {
+    return this._theme() === "default" ? `<span class="nl">${rcEsc(label)}</span>` : "";
+  }
+
   // What is on screen: the game and its cover (PlayStation, Xbox), or the screen time of the day (Switch).
   _now(m) {
     if (m.platform === "switch") {
@@ -318,11 +367,11 @@ export class ConsoleCard extends RcCard {
       const ring = `<svg class="ring" viewBox="0 0 72 72" aria-hidden="true"><circle cx="36" cy="36" r="30" fill="none" stroke="var(--cc-track)" stroke-width="7"/>${limit ? `<circle cx="36" cy="36" r="30" fill="none" stroke="var(--c)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(L * share).toFixed(1)} 999" transform="rotate(-90 36 36)"/>` : ""}</svg>`;
       const big = m.state === "time_up" ? this._t("st_time_up") : unlimited ? this._t("no_limit") : m.left != null ? this._t("left", { t: this._dur(m.left) }) : "";
       const used = m.used != null ? `${this._dur(m.used)}${limit ? ` ${this._t("of_limit", { t: this._dur(limit) })}` : ""}` : "";
-      return `<button class="np sw" data-k="now" title="${rcEsc(this._t("screen_today"))}"${this._stCan(m) ? ' aria-expanded="false"' : ""}>${ring}<span class="nt"><span class="nl">${rcEsc(this._t("screen_today"))}</span><span class="nn">${rcEsc(used || "—")}</span><span class="ns">${rcEsc(big)}</span></span></button>`;
+      return `<button class="np sw" data-k="now" title="${rcEsc(this._t("screen_today"))}"${this._stCan(m) ? ' aria-expanded="false"' : ""}>${this._bar(this._t("screen_today"))}${ring}<span class="nt">${this._nl(this._t("screen_today"))}<span class="nn">${rcEsc(used || "—")}</span><span class="ns">${rcEsc(big)}</span></span></button>`;
     }
     if (m.state !== "playing" && !m.app) {
-      const line = m.state === "offline" || m.state === "standby" ? (m.lastAt ? this._t("last_seen", { d: this._ago(m.lastAt) }) : "") : this._t("home_screen");
-      return `<button class="np idle" data-k="now"><span class="nt"><span class="nl">${rcEsc(this._t("not_playing"))}</span>${line ? `<span class="ns">${rcEsc(line)}</span>` : ""}</span></button>`;
+      const line = m.state === "offline" || m.state === "standby" ? (m.lastAt ? this._t("last_seen", { d: this._ago(m.lastAt) }) : "") : m.platform === "retro" ? "" : this._t("home_screen");
+      return `<button class="np idle" data-k="now">${this._bar(this._t("not_playing"))}<span class="nt">${this._nl(this._t("not_playing"))}${line ? `<span class="ns">${rcEsc(line)}</span>` : ""}</span></button>`;
     }
     const meta = m.app ? this._t("in_app") : [m.since != null ? this._t("since", { d: this._dur(m.since) }) : null, m.genre].filter(Boolean).join(" · ");
     const art = m.cover
@@ -332,13 +381,14 @@ export class ConsoleCard extends RcCard {
       m.progress != null
         ? `<span class="pr"><span class="pbar"><span style="width:${Math.min(100, Math.max(0, m.progress))}%"></span></span><span class="pv">${rcEsc(m.achievements ? this._t("achievements", { n: m.achievements }) : `${this._fmt(m.progress)} %`)}</span></span>`
         : "";
-    return `<button class="np" data-k="now" title="${rcEsc(m.title || "")}">${art}<span class="nt"><span class="nl">${rcEsc(this._t(m.app ? "in_app" : "now_playing"))}</span><span class="nn">${rcEsc(m.title || this._t("st_playing"))}</span>${meta && !m.app ? `<span class="ns">${rcEsc(meta)}</span>` : ""}${bar}</span></button>`;
+    return `<button class="np" data-k="now" title="${rcEsc(m.title || "")}">${this._bar(this._t(m.app ? "in_app" : "now_playing"))}${art}<span class="nt">${this._nl(this._t(m.app ? "in_app" : "now_playing"))}<span class="nn">${rcEsc(m.title || this._t("st_playing"))}</span>${meta && !m.app ? `<span class="ns">${rcEsc(meta)}</span>` : ""}${bar}</span></button>`;
   }
 
   // Up to four tiles, the ones this platform reports.
   _tileList(m) {
     const yes = (v) => (v == null ? null : [this._t(v ? "sub_on" : "sub_off"), "", null, v]);
-    const played = ["hourglass", "t_play_time", m.playTime != null ? [this._dur(m.playTime), ""] : null];
+    // The bars of the retro themes: the day's play time out of 4 h, the finished games out of the collection.
+    const played = ["hourglass", "t_play_time", m.playTime != null ? [this._dur(m.playTime), "", null, undefined, m.playTime / 240] : null];
     const all = {
       playstation: [
         ["trophy", "t_level", m.level != null ? [this._fmt(m.level), "", m.levelProgress != null ? this._t("next_level", { n: this._fmt(m.levelProgress) }) : null] : null],
@@ -358,13 +408,21 @@ export class ConsoleCard extends RcCard {
         ["lock", "t_software", m.suspendId ? [this._t(m.suspended ? "sw_suspended" : "sw_allowed"), "", null, !m.suspended] : null],
         ["bonus", "t_bonus", m.extended != null && m.extended > 0 ? [`+${this._dur(m.extended)}`, ""] : null],
       ],
+      retro: [
+        ["games", "t_games", m.games != null ? [this._fmt(m.games), ""] : null],
+        ["check", "t_finished", m.finished != null ? [this._fmt(m.finished), "", m.games != null ? this._t("of_limit", { t: this._fmt(m.games) }) : null, undefined, m.games ? m.finished / m.games : null] : null],
+        ["calendar", "t_year", m.year ? [m.year, ""] : null],
+      ],
     }[m.platform];
     return (all ? [played, ...all] : []).filter((t) => t[2]).slice(0, 4);
   }
 
-  _tile([icon, label, [value, unit, sub, good]]) {
+  _tile([icon, label, [value, unit, sub, good, share]]) {
     const cls = good === false ? " bad" : good === true ? " good" : "";
-    return `<div class="xt${cls}"><span class="xh">${ccIcon(CC_SVG[icon])}<span class="xl">${rcEsc(this._t(label))}</span></span><span class="xv">${rcEsc(value)}${unit ? `<small>${rcEsc(unit)}</small>` : ""}</span>${sub ? `<span class="xs">${rcEsc(sub)}</span>` : ""}</div>`;
+    const themed = this._theme() !== "default";
+    // The retro themes: a × in the title bar, and a bar of ten segments for a reading out of a total.
+    const seg = themed && share != null ? `<span class="seg" aria-hidden="true">${Array.from({ length: 10 }, (_, i) => `<i${i < Math.round(Math.min(1, Math.max(0, share)) * 10) ? ' class="on"' : ""}></i>`).join("")}</span>` : "";
+    return `<div class="xt${cls}"><span class="xh">${ccIcon(CC_SVG[icon])}<span class="xl">${rcEsc(this._t(label))}</span>${themed ? '<span class="wx" aria-hidden="true">×</span>' : ""}</span><span class="xv">${rcEsc(value)}${unit ? `<small>${rcEsc(unit)}</small>` : ""}</span>${seg}${sub ? `<span class="xs">${rcEsc(sub)}</span>` : ""}</div>`;
   }
 
   // The account's trophies, by grade (PlayStation).
@@ -385,7 +443,7 @@ export class ConsoleCard extends RcCard {
     const now = m.none ? "" : this._now(m);
     // Redrawn only when something shown changes (the session's minutes included): a reading that is the same on
     // screen must not rebuild the card (and restart the TV's light).
-    const parts = [m.none, m.raw, m.name, m.sub, status, now, tiles, this._trophies(m), m.state, m.model, m.cover, m.powerId, m.powerOn, m.mediaId, m.suspendId, m.suspended, dark, banner, night, this._stOpen, this._stVal, m.maxRange, this._bonusList()];
+    const parts = [m.none, m.raw, m.name, m.sub, status, now, tiles, this._trophies(m), m.state, m.model, m.cover, m.powerId, m.powerOn, m.mediaId, m.suspendId, m.suspended, dark, banner, night, this._stOpen, this._stVal, m.maxRange, this._bonusList(), m.collection, m.current, this._col];
     if (!this._changed(parts)) return;
     const head = banner
       ? this._banner(m, m.sub ? `<div class="subt">${rcEsc(m.sub)}</div>` : "", night, status)
@@ -396,11 +454,11 @@ export class ConsoleCard extends RcCard {
       </div>`;
     // No console: say so, rather than draw one.
     if (m.none) {
-      this._paint("standby", `${head}<div class="none">${rcEsc(this._t("no_console"))}</div>`, "");
+      this._paint("standby", `${head}<div class="none">${rcEsc(this._t("no_console"))}</div>`, "", this._themeClass());
       this._fitPill();
       return;
     }
-    this._paint(`${m.state} pf-${m.platform}`, head + now, tiles.map((t) => this._tile(t)).join(""));
+    this._paint(`${m.state} pf-${m.platform}`, head + now, tiles.map((t) => this._tile(t)).join(""), this._themeClass());
     this._fitPill();
   }
 
@@ -408,7 +466,8 @@ export class ConsoleCard extends RcCard {
     const m = this._items;
     if (!m || m.none) return "";
     const tro = this._trophies(m);
-    if (this._config.show_controls === false || m.state === "offline") return tro;
+    const col = ccCollection(this, m);
+    if (this._config.show_controls === false || m.state === "offline") return tro + col;
     const btn = (k, icon, label, primary = false, pressed = null) =>
       `<button class="${primary ? "pb" : "gb"} act-${k}" data-k="${k}"${pressed == null ? "" : ` aria-pressed="${pressed}"`}>${ccIcon(CC_SVG[icon])}<span>${rcEsc(label)}</span></button>`;
     const on = CC_ACTIVE.includes(m.state);
@@ -420,7 +479,7 @@ export class ConsoleCard extends RcCard {
       if (m.powerId) out.push(btn("power", "power", this._t(m.powerOn || on ? "turn_off" : "turn_on"), true));
       if (m.platform === "xbox" && m.mediaId && on) out.push(btn("home", "home", this._t("home")));
     }
-    return `${tro}${out.length ? `<div class="ctl">${out.join("")}</div>` : ""}`;
+    return `${tro}${out.length ? `<div class="ctl">${out.join("")}</div>` : ""}${col}`;
   }
 
   // The bonus choices (`bonus_minutes`: a number or a list), each 5 to 30 as the integration accepts; the first one is
@@ -537,13 +596,15 @@ export class ConsoleCard extends RcCard {
     on(".act-home", () => rcCall(h, "media_player", "play_media", { entity_id: m.mediaId, media_content_id: "Home", media_content_type: "" }));
     on(".act-bonus", () => rcCall(h, "nintendo_parental_controls", "add_bonus_time", { device_id: m.device, bonus_time: this._bonus() }));
     on(".act-suspend", () => rcCall(h, "switch", m.suspended ? "turn_off" : "turn_on", { entity_id: m.suspendId }));
+    ccColBind(this, root, m);
   }
 
   static styles = `
-    :host { --cc-ps: #2f6fe0; --cc-xbox: #2ea043; --cc-switch: #e5383b; --cc-track: rgba(127,127,127,.18); }
+    :host { --cc-ps: #2f6fe0; --cc-xbox: #2ea043; --cc-switch: #e5383b; --cc-retro: #7c5cc4; --cc-track: rgba(127,127,127,.18); }
     ha-card.pf-playstation { --p: var(--cc-ps); }
     ha-card.pf-xbox { --p: var(--cc-xbox); }
     ha-card.pf-switch { --p: var(--cc-switch); }
+    ha-card.pf-retro { --p: var(--cc-retro); }
     ha-card.lvl-playing, ha-card.lvl-online { --c: var(--p, var(--cc-ps)); }
     ha-card.lvl-standby, ha-card.lvl-offline { --c: var(--rc-idle); }
     ha-card.lvl-suspended { --c: var(--rc-warn); }
@@ -625,6 +686,7 @@ export class ConsoleCard extends RcCard {
     .pb svg, .gb[aria-pressed="true"] svg { color: var(--c); }
     .pb svg, .gb svg { width: 17px; height: 17px; }
     .pb:focus-visible, .gb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+    ${CC_COLLECTION_STYLES}
     .none { margin-top: 10px; padding: 12px; border-radius: 12px; font-size: 13px; color: var(--secondary-text-color);
             background: var(--secondary-background-color, rgba(127,127,127,.08)); }
     @container (max-width: 300px) {
@@ -700,5 +762,6 @@ export class ConsoleCard extends RcCard {
     .banner .r.pill { color: color-mix(in srgb, var(--c) 60%, #10283f); background: rgba(255,255,255,.78); }
     .banner.night .r { background: rgba(10,20,40,.4); }
     .banner.night .r.pill { color: color-mix(in srgb, var(--c) 45%, #fff); background: rgba(10,20,40,.55); }
+    ${CC_THEME_STYLES}
   `;
 }

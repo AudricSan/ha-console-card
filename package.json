@@ -19,6 +19,8 @@
   },
   "license": "MIT",
   "devDependencies": {
+    "@fontsource/pixelify-sans": "^5.3.1",
+    "@fontsource/press-start-2p": "^5.3.1",
     "@mdi/js": "^7.4.47",
     "acorn": "^8.19.0",
     "css-tree": "^3.2.1",

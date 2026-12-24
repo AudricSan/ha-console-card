@@ -44,6 +44,8 @@ export const load = () => {
     }
     dispatchEvent() {}
   }
+  // The page's head, where the retro themes put their fonts (ccPixelFonts).
+  const head = fakeNode();
   const sandbox = {
     HTMLElement,
     CustomEvent: class {
@@ -55,6 +57,8 @@ export const load = () => {
     console: { info() {} },
     customElements: { get: (t) => registry.get(t), define: (t, c) => registry.set(t, c) },
     document: {
+      head,
+      getElementById: (id) => head.children.find((c) => c.id === id) || null,
       createElement: (t) => (registry.has(t) ? new (registry.get(t))() : fakeNode()),
       addEventListener() {},
       removeEventListener() {},
@@ -89,7 +93,7 @@ export const load = () => {
   const code = [read("shared"), ...cards.map((c) => `{\n${read(c)}}\n`)].join("\n");
   return vm.runInContext(
     `${code}
-    ({ RcCard, RC_I18N, CC_I18N, rcLang, ccFind, ccFindKey, ccConsoles, ccModel, ccMinutes, ccPlayedMinutes, customElements, window,
+    ({ RcCard, RC_I18N, CC_I18N, rcLang, ccFind, ccFindKey, ccPlatformOf, ccConsoles, ccModel, ccMinutes, ccPlayedMinutes, customElements, window,
        cards: Object.fromEntries(${JSON.stringify([...cards, "console-mini-card"])}.map((t) => [t, customElements.get(t)])) })`,
     ctx,
   );
